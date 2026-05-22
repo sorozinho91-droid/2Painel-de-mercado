@@ -1,52 +1,489 @@
-<!DOCTYPE html>
-<html lang="pt-BR">
-<head>
-  <meta charset="UTF-8">
-  <title>Painel – Variação em Tempo Real</title>
-  <style>
-    body{font-family:Arial,Helvetica,sans-serif;background:#020617;color:#e5e7eb;padding:20px}
-    h2{color:#38bdf8;margin-top:30px;border-bottom:1px solid #334155;padding-bottom:6px}
-    table{width:100%;border-collapse:collapse;margin-top:12px}
-    th,td{padding:10px 12px;border-bottom:1px solid #1e293b;font-size:16px}
-    th{text-align:left;color:#94a3b8}
-    td{text-align:right}
-    td:first-child{text-align:left}
-    .pos{color:#22c55e;font-weight:700}
-    .neg{color:#ef4444;font-weight:700}
-    .neu{color:#94a3b8}
-    .blink{animation:blink 0.6s}
-    @keyframes blink{0%{opacity:0.3}100%{opacity:1}}
-  </style>
-</head>
-<body>
+lib/spreadCalculator.js
+/**
+ * Replicates the Profit indicator logic in JS.
+ * Accepts raw market data and returns computed series.
+ */
 
-<h2>FUTUROS – VARIAÇÃO (%)</h2>
-<table id="painel">
-  <tr><th>Ativo</th><th>Variação</th></tr>
-  <tr><td>Dow Jones Fut</td><td id="dow" class="neu">0.00%</td></tr>
-  <tr><td>S&P 500 Fut</td><td id="sp" class="neu">0.00%</td></tr>
-  <tr><td>Nasdaq Fut</td><td id="nas" class="neu">0.00%</td></tr>
-  <tr><td>E. Stoxx 50 Fut</td><td id="stoxx" class="pos">+0.42%</td></tr>
-  <tr><td>China A50 Fut</td><td id="a50" class="pos">+0.16%</td></tr>
-  <tr><td>Ibovespa Fut</td><td id="ibov" class="pos">+0.17%</td></tr>
-</table>
+export function calculateSpreadData({ jurosBRRaw, jurosEUARaw, ipcaRaw, cpiRaw, manualMode, ipcaManual, cpiManual }) {
+  // 1. Inflation
+  let inflacaoBR = manualMode ? ipcaManual : ipcaRaw;
+  let inflacaoEUA = manualMode ? cpiManual : cpiRaw;
 
-<script>
-// SIMULA atualização em tempo real (substitua por API real)
-const ativos = ["dow","sp","nas","stoxx","a50","ibov"];
+  if (inflacaoBR <= 0) inflacaoBR = 4.39;
+  if (inflacaoEUA <= 0) inflacaoEUA = 3.80;
 
-function atualizar(){
-  ativos.forEach(id => {
-    const el = document.getElementById(id);
-    let variacao = (Math.random()*1.2 - 0.6).toFixed(2); // -0.6% a +0.6%
-    let classe = variacao > 0 ? 'pos' : variacao < 0 ? 'neg' : 'neu';
-    el.className = classe + ' blink';
-    el.innerText = (variacao > 0 ? '+' : '') + variacao + '%';
-  });
+  // 2. Nominal rates
+  let jurosBR = jurosBRRaw / 100;
+  let jurosEUA = jurosEUARaw / 100;
+
+  // Anti-noise guard
+  if (jurosEUA * 100 > 20.0) jurosEUA = jurosEUA / 10;
+
+  if (jurosBR <= 0) jurosBR = 0.1385;
+  if (jurosEUA <= 0) jurosEUA = 0.0327;
+
+  // 3. Nominal Spread
+  const factorBR = 1 + jurosBR;
+  const factorEUA = 1 + jurosEUA;
+  const spreadNominal = ((factorBR / factorEUA) - 1) * 100;
+
+  // 4. Real rates (Fisher)
+  const juroRealBR = ((1 + jurosBR) / (1 + inflacaoBR / 100)) - 1;
+  const juroRealEUA = ((1 + jurosEUA) / (1 + inflacaoEUA / 100)) - 1;
+
+  // 5. Real Spread
+  const spreadReal = ((1 + juroRealBR) / (1 + juroRealEUA) - 1) * 100;
+
+  return {
+    jurosBR: jurosBR * 100,
+    jurosEUA: jurosEUA * 100,
+    spreadNominal,
+    spreadReal,
+    juroRealBR: juroRealBR * 100,
+    inflacaoBR,
+    inflacaoEUA,
+  };
 }
 
-setInterval(atualizar, 5000); // atualiza a cada 5 segundos
-</script>
+/**
+ * Generates simulated historical data for demo purposes.
+ * In production, this would be replaced by real B3 feed data.
+ */
+export function generateHistoricalData({ manualMode, ipcaManual, cpiManual, months = 24 }) {
+  const data = [];
+  const now = new Date();
 
-</body>
-</html>
+  const baseBR = 13.85;
+  const baseEUA = 3.27;
+  const baseIPCA = 4.39;
+  const baseCPI = 3.80;
+
+  for (let i = months; i >= 0; i--) {
+    const date = new Date(now);
+    date.setMonth(date.getMonth() - i);
+    const label = date.toLocaleDateString("pt-BR", { month: "short", year: "2-digit" });
+
+    const t = (months - i) / months;
+    const noise = () => (Math.random() - 0.5) * 0.6;
+
+    const jurosBRRaw = baseBR + Math.sin(t * Math.PI * 2) * 1.5 + noise() + (t - 0.5) * 2;
+    const jurosEUARaw = baseEUA + Math.sin(t * Math.PI * 1.5 + 1) * 0.8 + noise() * 0.5 + (t - 0.5) * 1.2;
+    const ipcaRaw = baseIPCA + Math.sin(t * Math.PI * 1.2) * 0.8 + noise() * 0.3;
+    const cpiRaw = baseCPI + Math.sin(t * Math.PI * 0.8 + 0.5) * 0.5 + noise() * 0.2;
+
+    const result = calculateSpreadData({
+      jurosBRRaw, jurosEUARaw, ipcaRaw, cpiRaw,
+      manualMode, ipcaManual, cpiManual,
+    });
+
+    data.push({
+      date: label,
+      jurosBR: result.jurosBR,
+      jurosEUA: result.jurosEUA,
+      spreadNominal: result.spreadNominal,
+      spreadReal: result.spreadReal,
+      juroRealBR: result.juroRealBR,
+      ipcaHist: result.inflacaoBR,
+      cpiHist: result.inflacaoEUA,
+    });
+  }
+
+  return data;
+}
+components/dashboard/StatsCard.jsx
+import React from "react";
+import { motion } from "framer-motion";
+
+export default function StatsCard({ label, value, suffix = "%", color, icon: Icon, delay = 0 }) {
+  const colorMap = {
+    green: "from-emerald-500/20 to-emerald-500/5 border-emerald-500/30 text-emerald-400",
+    red: "from-red-500/20 to-red-500/5 border-red-500/30 text-red-400",
+    white: "from-white/10 to-white/5 border-white/20 text-white",
+    yellow: "from-yellow-400/20 to-yellow-400/5 border-yellow-400/30 text-yellow-400",
+    olive: "from-lime-600/20 to-lime-600/5 border-lime-600/30 text-lime-500",
+  };
+
+  const iconColorMap = {
+    green: "text-emerald-400/60",
+    red: "text-red-400/60",
+    white: "text-white/40",
+    yellow: "text-yellow-400/60",
+    olive: "text-lime-500/60",
+  };
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 20 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.5, delay }}
+      className={`relative overflow-hidden rounded-xl border bg-gradient-to-br p-5 ${colorMap[color]}`}
+    >
+      {Icon && (
+        <Icon className={`absolute top-4 right-4 w-8 h-8 ${iconColorMap[color]}`} />
+      )}
+      <p className="text-xs font-medium uppercase tracking-widest text-muted-foreground mb-2">
+        {label}
+      </p>
+      <p className="text-3xl font-bold font-mono tracking-tight">
+        {typeof value === "number" ? value.toFixed(2) : value}
+        <span className="text-lg ml-1 opacity-60">{suffix}</span>
+      </p>
+    </motion.div>
+  );
+}
+components/dashboard/ControlPanel.jsx
+import React from "react";
+import { Switch } from "@/components/ui/switch";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Settings2, Zap } from "lucide-react";
+import { motion, AnimatePresence } from "framer-motion";
+
+export default function ControlPanel({ manualMode, setManualMode, ipca, setIpca, cpi, setCpi }) {
+  return (
+    <div className="rounded-xl border border-border bg-card p-5 space-y-4">
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          <Settings2 className="w-4 h-4 text-muted-foreground" />
+          <span className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
+            Modo de Dados
+          </span>
+        </div>
+        <div className="flex items-center gap-3">
+          <div className="flex items-center gap-1.5">
+            <Zap className="w-3.5 h-3.5 text-emerald-400" />
+            <span className={`text-xs font-medium ${!manualMode ? "text-emerald-400" : "text-muted-foreground"}`}>
+              Auto
+            </span>
+          </div>
+          <Switch checked={manualMode} onCheckedChange={setManualMode} />
+          <span className={`text-xs font-medium ${manualMode ? "text-yellow-400" : "text-muted-foreground"}`}>
+            Manual
+          </span>
+        </div>
+      </div>
+
+      <AnimatePresence>
+        {manualMode && (
+          <motion.div
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: "auto" }}
+            exit={{ opacity: 0, height: 0 }}
+            className="grid grid-cols-2 gap-4 overflow-hidden"
+          >
+            <div className="space-y-1.5">
+              <Label className="text-xs text-emerald-400/80 font-mono">IPCA (Brasil)</Label>
+              <Input
+                type="number"
+                step="0.01"
+                value={ipca}
+                onChange={(e) => setIpca(parseFloat(e.target.value) || 0)}
+                className="font-mono text-sm bg-secondary border-emerald-500/20 focus:border-emerald-500/50"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs text-red-400/80 font-mono">CPI (EUA)</Label>
+              <Input
+                type="number"
+                step="0.01"
+                value={cpi}
+                onChange={(e) => setCpi(parseFloat(e.target.value) || 0)}
+                className="font-mono text-sm bg-secondary border-red-500/20 focus:border-red-500/50"
+              />
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+components/dashboard/SpreadChart.jsx
+import React from "react";
+import {
+  LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine
+} from "recharts";
+
+function CustomTooltip({ active, payload, label }) {
+  if (!active || !payload?.length) return null;
+
+  const lines = [
+    { key: "jurosBR", label: "Juros BR", color: "#22c55e", suffix: "%" },
+    { key: "jurosEUA", label: "Juros EUA", color: "#ef4444", suffix: "%" },
+    { key: "spreadNominal", label: "Spread Nominal", color: "#ffffff", suffix: "%" },
+    { key: "spreadReal", label: "Spread Real", color: "#facc15", suffix: "%", bold: true },
+    { key: "juroRealBR", label: "Juro Real BR", color: "#84cc16", suffix: "%" },
+    { key: "ipcaHist", label: "IPCA", color: "#4ade80", suffix: "%" },
+    { key: "cpiHist", label: "CPI", color: "#991b1b", suffix: "%" },
+  ];
+
+  return (
+    <div className="bg-card/95 backdrop-blur-sm border border-border rounded-lg p-3 shadow-2xl">
+      <p className="text-xs text-muted-foreground font-mono mb-2">{label}</p>
+      <div className="space-y-1">
+        {lines.map(({ key, label: lbl, color, suffix, bold }) => {
+          const entry = payload.find(p => p.dataKey === key);
+          if (!entry) return null;
+          return (
+            <div key={key} className="flex items-center justify-between gap-6">
+              <div className="flex items-center gap-2">
+                <div className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: color }} />
+                <span className={`text-xs ${bold ? "font-bold text-yellow-400" : "text-muted-foreground"}`}>{lbl}</span>
+              </div>
+              <span className={`text-xs font-mono ${bold ? "font-bold text-yellow-400" : "text-foreground"}`}>
+                {entry.value?.toFixed(2)}{suffix}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+export default function SpreadChart({ data }) {
+  return (
+    <div className="w-full h-[480px] md:h-[560px]">
+      <ResponsiveContainer width="100%" height="100%">
+        <LineChart data={data} margin={{ top: 10, right: 10, left: -10, bottom: 10 }}>
+          <CartesianGrid strokeDasharray="3 3" stroke="hsl(215, 28%, 16%)" />
+          <XAxis
+            dataKey="date"
+            stroke="hsl(215, 20%, 35%)"
+            tick={{ fontSize: 10, fontFamily: "var(--font-mono)", fill: "hsl(215, 20%, 50%)" }}
+            tickLine={false}
+            axisLine={false}
+          />
+          <YAxis
+            stroke="hsl(215, 20%, 35%)"
+            tick={{ fontSize: 10, fontFamily: "var(--font-mono)", fill: "hsl(215, 20%, 50%)" }}
+            tickLine={false}
+            axisLine={false}
+            tickFormatter={(v) => `${v.toFixed(1)}%`}
+          />
+          <Tooltip content={<CustomTooltip />} />
+          <ReferenceLine y={0} stroke="#6b7280" strokeDasharray="6 4" strokeWidth={1} />
+
+          {/* Linha 1: Juros Nominal BR */}
+          <Line type="monotone" dataKey="jurosBR" stroke="#22c55e" strokeWidth={1.5} dot={false} />
+          {/* Linha 2: Juros Nominal EUA */}
+          <Line type="monotone" dataKey="jurosEUA" stroke="#ef4444" strokeWidth={1.5} dot={false} />
+          {/* Linha 3: Spread Nominal */}
+          <Line type="monotone" dataKey="spreadNominal" stroke="#ffffff" strokeWidth={1.5} dot={false} />
+          {/* Linha 5: Spread Real (destaque) */}
+          <Line type="monotone" dataKey="spreadReal" stroke="#facc15" strokeWidth={3} dot={false} />
+          {/* Linha 10: Juro Real BR */}
+          <Line type="monotone" dataKey="juroRealBR" stroke="#84cc16" strokeWidth={2} dot={false} />
+          {/* Linha 8: IPCA Histórico */}
+          <Line type="monotone" dataKey="ipcaHist" stroke="#4ade80" strokeWidth={1.5} strokeDasharray="6 3" dot={false} />
+          {/* Linha 9: CPI Histórico */}
+          <Line type="monotone" dataKey="cpiHist" stroke="#991b1b" strokeWidth={1.5} strokeDasharray="6 3" dot={false} />
+        </LineChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+components/dashboard/ChartLegend.jsx
+import React from "react";
+
+const items = [
+  { label: "Juros Nominal BR", color: "#22c55e", style: "solid" },
+  { label: "Juros Nominal EUA", color: "#ef4444", style: "solid" },
+  { label: "Spread Nominal", color: "#ffffff", style: "solid" },
+  { label: "Spread Real (Fisher)", color: "#facc15", style: "solid", bold: true },
+  { label: "Juro Real BR", color: "#84cc16", style: "solid" },
+  { label: "IPCA Histórico", color: "#4ade80", style: "dashed" },
+  { label: "CPI Histórico", color: "#991b1b", style: "dashed" },
+  { label: "Equilíbrio (Zero)", color: "#6b7280", style: "dashed" },
+];
+
+export default function ChartLegend() {
+  return (
+    <div className="flex flex-wrap gap-x-5 gap-y-2 px-1">
+      {items.map((item) => (
+        <div key={item.label} className="flex items-center gap-2">
+          <div className="relative w-6 h-0.5 rounded-full flex items-center">
+            <div
+              className="absolute inset-0 rounded-full"
+              style={{
+                backgroundColor: item.color,
+                height: item.bold ? 3 : 2,
+                borderStyle: item.style === "dashed" ? "dashed" : "solid",
+                borderColor: item.style === "dashed" ? item.color : "transparent",
+                borderWidth: item.style === "dashed" ? "1px 0 0 0" : 0,
+                background: item.style === "dashed" ? "transparent" : item.color,
+              }}
+            />
+          </div>
+          <span className={`text-[11px] tracking-wide ${item.bold ? "font-semibold text-yellow-400" : "text-muted-foreground"}`}>
+            {item.label}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+components/dashboard/DataTable.jsx
+import React from "react";
+import {
+  Table, TableBody, TableCell, TableHead, TableHeader, TableRow
+} from "@/components/ui/table";
+
+export default function DataTable({ data }) {
+  const latest = data.slice(-8).reverse();
+
+  return (
+    <div className="rounded-xl border border-border bg-card overflow-hidden">
+      <div className="overflow-x-auto">
+        <Table>
+          <TableHeader>
+            <TableRow className="border-b border-border hover:bg-transparent">
+              <TableHead className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">Data</TableHead>
+              <TableHead className="text-[10px] font-mono uppercase tracking-wider text-emerald-400/70">BR Nom.</TableHead>
+              <TableHead className="text-[10px] font-mono uppercase tracking-wider text-red-400/70">EUA Nom.</TableHead>
+              <TableHead className="text-[10px] font-mono uppercase tracking-wider text-white/60">Spread N.</TableHead>
+              <TableHead className="text-[10px] font-mono uppercase tracking-wider text-yellow-400/70">Spread R.</TableHead>
+              <TableHead className="text-[10px] font-mono uppercase tracking-wider text-lime-400/70">Real BR</TableHead>
+              <TableHead className="text-[10px] font-mono uppercase tracking-wider text-emerald-300/50">IPCA</TableHead>
+              <TableHead className="text-[10px] font-mono uppercase tracking-wider text-red-300/50">CPI</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {latest.map((row, i) => (
+              <TableRow key={i} className="border-b border-border/50 hover:bg-accent/30">
+                <TableCell className="font-mono text-xs text-muted-foreground">{row.date}</TableCell>
+                <TableCell className="font-mono text-xs text-emerald-400">{row.jurosBR.toFixed(2)}%</TableCell>
+                <TableCell className="font-mono text-xs text-red-400">{row.jurosEUA.toFixed(2)}%</TableCell>
+                <TableCell className="font-mono text-xs text-white">{row.spreadNominal.toFixed(2)}%</TableCell>
+                <TableCell className="font-mono text-xs font-bold text-yellow-400">{row.spreadReal.toFixed(2)}%</TableCell>
+                <TableCell className="font-mono text-xs text-lime-500">{row.juroRealBR.toFixed(2)}%</TableCell>
+                <TableCell className="font-mono text-xs text-emerald-300/60">{row.ipcaHist.toFixed(2)}%</TableCell>
+                <TableCell className="font-mono text-xs text-red-300/60">{row.cpiHist.toFixed(2)}%</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+    </div>
+  );
+}
+pages/Dashboard.jsx
+import React, { useState, useMemo } from "react";
+import { motion } from "framer-motion";
+import { TrendingUp, TrendingDown, Activity, Target, BarChart3, Gauge } from "lucide-react";
+
+import StatsCard from "../components/dashboard/StatsCard";
+import ControlPanel from "../components/dashboard/ControlPanel";
+import SpreadChart from "../components/dashboard/SpreadChart";
+import ChartLegend from "../components/dashboard/ChartLegend";
+import DataTable from "../components/dashboard/DataTable";
+import { generateHistoricalData } from "../lib/spreadCalculator";
+
+export default function Dashboard() {
+  const [manualMode, setManualMode] = useState(false);
+  const [ipca, setIpca] = useState(4.39);
+  const [cpi, setCpi] = useState(3.80);
+
+  const data = useMemo(
+    () => generateHistoricalData({ manualMode, ipcaManual: ipca, cpiManual: cpi, months: 24 }),
+    [manualMode, ipca, cpi]
+  );
+
+  const latest = data[data.length - 1] || {};
+
+  return (
+    <div className="min-h-screen bg-background font-sans">
+      {/* Header */}
+      <header className="border-b border-border/50 bg-card/50 backdrop-blur-xl sticky top-0 z-50">
+        <div className="max-w-[1440px] mx-auto px-4 md:px-8 py-4 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-lg bg-primary/10 border border-primary/20 flex items-center justify-center">
+              <Activity className="w-5 h-5 text-primary" />
+            </div>
+            <div>
+              <h1 className="text-base font-bold tracking-tight text-foreground">
+                Spread Monitor
+              </h1>
+              <p className="text-[10px] uppercase tracking-[0.2em] text-muted-foreground font-mono">
+                DI1FUT × DDIFUT — Diferencial de Juros BR/EUA
+              </p>
+            </div>
+          </div>
+          <div className="hidden md:flex items-center gap-3">
+            <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/20">
+              <div className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              <span className="text-[10px] font-mono text-emerald-400 uppercase tracking-wider">
+                {manualMode ? "Manual" : "Dados em Tempo Real"}
+              </span>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-[1440px] mx-auto px-4 md:px-8 py-6 space-y-6">
+        {/* Stats Cards */}
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 md:gap-4">
+          <StatsCard label="Juros BR Nominal" value={latest.jurosBR} color="green" icon={TrendingUp} delay={0} />
+          <StatsCard label="Juros EUA Nominal" value={latest.jurosEUA} color="red" icon={TrendingDown} delay={0.05} />
+          <StatsCard label="Spread Nominal" value={latest.spreadNominal} color="white" icon={BarChart3} delay={0.1} />
+          <StatsCard label="Spread Real (Fisher)" value={latest.spreadReal} color="yellow" icon={Target} delay={0.15} />
+          <StatsCard label="Juro Real BR" value={latest.juroRealBR} color="olive" icon={Gauge} delay={0.2} />
+        </div>
+
+        {/* Control Panel */}
+        <ControlPanel
+          manualMode={manualMode} setManualMode={setManualMode}
+          ipca={ipca} setIpca={setIpca}
+          cpi={cpi} setCpi={setCpi}
+        />
+
+        {/* Main Chart */}
+        <motion.div
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.6, delay: 0.2 }}
+          className="rounded-xl border border-border bg-card p-4 md:p-6 space-y-4"
+        >
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-sm font-bold tracking-tight text-foreground">Curvas de Juros & Spread</h2>
+              <p className="text-[10px] text-muted-foreground font-mono uppercase tracking-wider mt-0.5">
+                10 séries — Nominal, Real (Fisher), Inflação
+              </p>
+            </div>
+            <div className="hidden sm:flex items-center gap-4 text-[11px] font-mono">
+              <span className="text-muted-foreground">
+                IPCA: <span className="text-emerald-400">{(manualMode ? ipca : latest.ipcaHist)?.toFixed(2)}%</span>
+              </span>
+              <span className="text-muted-foreground">
+                CPI: <span className="text-red-400">{(manualMode ? cpi : latest.cpiHist)?.toFixed(2)}%</span>
+              </span>
+            </div>
+          </div>
+          <SpreadChart data={data} />
+          <ChartLegend />
+        </motion.div>
+
+        {/* Data Table */}
+        <motion.div
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.6, delay: 0.3 }}
+        >
+          <div className="mb-3">
+            <h2 className="text-sm font-bold tracking-tight text-foreground">Dados Recentes</h2>
+            <p className="text-[10px] text-muted-foreground font-mono uppercase tracking-wider mt-0.5">Últimos 8 períodos</p>
+          </div>
+          <DataTable data={data} />
+        </motion.div>
+
+        {/* Footer */}
+        <div className="border-t border-border/50 pt-4 pb-8">
+          <p className="text-[10px] text-muted-foreground/60 font-mono text-center tracking-wider">
+            Fórmula de Fisher: JuroReal = ((1 + JuroNominal) / (1 + Inflação)) − 1 &nbsp;•&nbsp;
+            SpreadReal = ((1 + JuroRealBR) / (1 + JuroRealEUA) − 1) × 100
+          </p>
+        </div>
+      </main>
+    </div>
+  );
+}
